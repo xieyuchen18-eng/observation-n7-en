@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Road Observation Recorder</title>
+
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+
+<style>
+body { font-family: Arial, sans-serif; margin:0; padding:10px; }
+.hidden { display:none; }
+button { padding:12px 20px; margin:5px 0; font-size:16px; width:100%; text-align:left; box-sizing:border-box; }
+select, input[type=text], textarea { width:100%; padding:8px; margin:5px 0; font-size:16px; box-sizing:border-box; }
+.container { max-width:640px; margin:auto; padding-bottom:80px; }
+h2,h3 { text-align:center; margin:8px 0; }
+textarea { height:100px; }
+#violationCount { position:fixed; top:10px; left:10px; font-size:14px; z-index:1000; background:rgba(255,255,255,0.9); padding:6px 8px; border-radius:6px; }
+#menuContainer { position:fixed; top:10px; right:10px; z-index:1000; width:40px; }
+#menuContainer button { font-size:18px; margin:2px 0; width:100%; display:block; text-align:center; padding:6px; }
+#menuContainer div { width:160px; position:absolute; top:30px; right:0; background:#fff; border:1px solid #ccc; border-radius:6px; box-shadow:0 2px 6px rgba(0,0,0,0.2); }
+.behavior-btn { text-align:left; display:block; padding:12px; margin:6px 0; font-size:16px; border-radius:8px; border:1px solid #ddd; background:#fff; }
+.behavior-btn:active { background:#eef; }
+.small-note { font-size:12px; color:#666; margin-top:6px; text-align:center; }
+</style>
+</head>
+<body>
+
+<div id="violationCount" class="hidden">Recorded violations: 0</div>
+
+<!-- Top-right minimal menu -->
+<div id="menuContainer" class="hidden">
+  <button id="menuToggleBtn">☰</button>
+  <div id="menu" class="hidden">
+    <button onclick="pauseResume()" id="pauseBtn">Pause Recording</button>
+    <button onclick="exportZip()" id="exportBtn">Stop & Export (ZIP)</button>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Login Page -->
+  <div id="loginPage">
+    <h2>Login</h2>
+    <label>Observer ID:<br><input type="text" id="observer" placeholder="Enter observer ID"></label>
+    <button onclick="login()">Login</button>
+    <p class="small-note">After login, top-left shows recorded count, top-right shows menu.</p>
+  </div>
+
+  <!-- Record Info Page -->
+  <div id="page1" class="hidden">
+    <h2>Record Info</h2>
+    <label>Location / Site ID:<br><input type="text" id="location" placeholder="e.g., Site-01 or Intersection A"></label>
+
+    <label>Location Type:<br>
+      <select id="locationType">
+        <option>Residential (Old)</option>
+        <option>Residential (New)</option>
+        <option>Commercial</option>
+        <option>Transport Hub</option>
+        <option>Schools / Hospitals</option>
+        <option>Industrial</option>
+        <option>Green Area</option>
+        <option>Other</option>
+      </select>
+    </label>
+
+    <label>Weather (multi-select):<br>
+      <select id="weather" multiple size="5">
+        <option>Sunny</option>
+        <option>Cloudy</option>
+        <option>Overcast</option>
+        <option>Shower</option>
+        <option>Thunderstorm</option>
+        <option>Light/Moderate Rain</option>
+        <option>Heavy Rain+</option>
+        <option>Fog/Haze</option>
+        <option>Snow/Ice</option>
+        <option>Other</option>
+      </select>
+    </label>
+
+    <label>Road Type:<br>
+      <select id="roadType">
+        <option>Intersection</option>
+        <option>T-junction</option>
+        <option>Straight Road</option>
+        <option>One-way</option>
+        <option>Single-lane Road</option>
+        <option>Multi-lane Road</option>
+        <option>Overpass/Intersection</option>
+        <option>Other</option>
+      </select>
+    </label>
+
+    <button onclick="startRecording()">Start Recording</button>
+  </div>
+
+  <!-- Photo Page -->
+  <div id="pagePhoto" class="hidden">
+    <h3>Take photo for this behavior?</h3>
+    <button onclick="takePhotoThenMenu()">Take / Select Photo</button>
+    <button onclick="skipPhotoThenMenu()">Skip Photo</button>
+    <p class="small-note">After photo (or skip), go to behavior selection.</p>
+  </div>
+
+  <!-- Behavior Pages -->
+  <div id="pagePrimary" class="hidden">
+    <h3>Select Primary Behavior</h3>
+    <div id="primaryButtons"></div>
+  </div>
+
+  <div id="pageSecondary" class="hidden">
+    <h3>Select Secondary Behavior</h3>
+    <div id="secondaryButtons"></div>
+  </div>
+
+  <div id="pageTertiary" class="hidden">
+    <h3>Select Tertiary Behavior</h3>
+    <div id="tertiaryButtons"></div>
+  </div>
+
+  <div id="pageMulti" class="hidden">
+    <h3>Any additional behaviors under same violation ID?</h3>
+    <button onclick="multiChoice(true)">Yes (Continue)</button>
+    <button onclick="multiChoice(false)">No (Finish)</button>
+  </div>
+
+  <div id="pageNote" class="hidden">
+    <h3>Enter Notes (optional)</h3>
+    <textarea id="note" placeholder="Write a short note..."></textarea>
+    <button onclick="saveRecord()">Save Record</button>
+  </div>
+
+</div>
+
+<input id="cameraInput" type="file" accept="image/*" capture="environment" multiple style="display:none">
+
+<script>
+// --- State ---
+let records=[], currentRecord=null, paused=false, observerName='', currentViolationID=1;
+
+const behaviors={
+  "Red Light Violation":{"Left Turn":{"Immediate":null,"Wait then Go":null},"Straight":{"Immediate":null,"Wait then Go":null},"Right Turn":{"Affects Others":null}},
+  "Helmet Violation":{"No Helmet":null,"Sport Helmet":null,"Incorrect Wearing":null},
+  "Wrong Way":{"Regular Road":null,"One-way Road":null,"Intersection":null},
+  "License Plate":{"Obstructed":{"Minor":null,"Fully":null},"Damaged":null,"Missing":null,"Other":null},
+  "Road Lane Violation":{"Non-motor lane":null,"Sidewalk":null,"Motor Lane":{"Not Rightmost":null,"Bus Lane":null,"No Left Lane Turn":null,"Other":null}},
+  "Load":{"Over Height":null,"Over Width":null,"Over Length":null},
+  "Distracting Driving":{"Handheld Device":null,"Music":null,"Smoking":null,"Other":null},
+  "Waiting Position":{"After Stop Line":null,"On Crosswalk":null,"Other":null},
+  "Other Behaviors":{"Horn":null,"No Signal Turn":null,"Other":null},
+  "Parking":{"Roadside":null,"Sidewalk":null,"Block Exit":null,"On Shoulder":null,"Other":null}
+};
+
+// --- Page Controls ---
+function show(id){
+  document.querySelectorAll('.container > div, #pagePrimary, #pageSecondary, #pageTertiary, #pagePhoto, #pageMulti, #pageNote').forEach(el=>el.classList.add('hidden'));
+  document.getElementById(id)?.classList.remove('hidden');
+}
+
+function login(){
+  const obs=document.getElementById('observer').value.trim();
+  if(!obs){ alert('Enter observer ID'); return; }
+  observerName=obs;
+  document.getElementById('violationCount').classList.remove('hidden');
+  document.getElementById('menuContainer').classList.remove('hidden');
+  show('page1');
+}
+
+function startRecording(){
+  if(!document.getElementById('location').value.trim()){ alert('Enter location'); return; }
+  show('pagePhoto');
+}
+
+function takePhotoThenMenu(){
+  const input=document.getElementById('cameraInput');
+  input.onchange=e=>{
+    prepareCurrentRecord(Array.from(e.target.files));
+    try{ input.value=''; }catch{}
+    populatePrimaryButtons();
+    show('pagePrimary');
+  };
+  input.click();
+}
+
+function skipPhotoThenMenu(){ prepareCurrentRecord([]); populatePrimaryButtons(); show('pagePrimary'); }
+
+function prepareCurrentRecord(photoFiles){
+  currentRecord={
+    violationID:currentViolationID,
+    time:new Date().toISOString(),
+    observer:observerName,
+    location:document.getElementById('location').value.trim(),
+    locationType:document.getElementById('locationType').value,
+    weather:Array.from(document.getElementById('weather').selectedOptions).map(o=>o.value).join(','),
+    roadType:document.getElementById('roadType').value,
+    photosFiles:photoFiles||[], photosNames:[],
+    primary:'',secondary:'',tertiary:'',note:'',hasMore:false
+  };
+}
+
+// --- Behavior Selection ---
+function populatePrimaryButtons(){
+  const container=document.getElementById('primaryButtons'); container.innerHTML='';
+  Object.keys(behaviors).forEach(key=>{
+    const b=document.createElement('button'); b.className='behavior-btn'; b.textContent=key; b.onclick=()=>selectPrimary(key); container.appendChild(b);
+  });
+}
+
+function selectPrimary(key){
+  if(!currentRecord){ alert('Take or skip photo first'); return; }
+  currentRecord.primary=key;
+  const sec=behaviors[key];
+  if(sec && Object.keys(sec).length>0){ populateSecondaryButtons(sec); show('pageSecondary'); }
+  else show('pageMulti');
+}
+
+function populateSecondaryButtons(secObj){
+  const container=document.getElementById('secondaryButtons'); container.innerHTML='';
+  Object.keys(secObj).forEach(s=>{
+    const b=document.createElement('button'); b.className='behavior-btn'; b.textContent=s; b.onclick=()=>selectSecondary(s); container.appendChild(b);
+  });
+}
+
+function selectSecondary(sec){
+  currentRecord.secondary=sec;
+  const tert=behaviors[currentRecord.primary][sec];
+  if(tert && Object.keys(tert).length>0){ populateTertiaryButtons(tert); show('pageTertiary'); }
+  else show('pageMulti');
+}
+
+function populateTertiaryButtons(terObj){
+  const container=document.getElementById('tertiaryButtons'); container.innerHTML='';
+  Object.keys(terObj).forEach(t=>{
+    const b=document.createElement('button'); b.className='behavior-btn'; b.textContent=t; b.onclick=()=>selectTertiary(t); container.appendChild(b);
+  });
+}
+
+function selectTertiary(t){ currentRecord.tertiary=t; show('pageMulti'); }
+
+function multiChoice(hasMore){ currentRecord.hasMore=!!hasMore; show('pageNote'); }
+
+function saveRecord(){
+  if(paused){ alert('Recording paused'); return; }
+  currentRecord.note=document.getElementById('note').value.trim()||'';
+  if(!currentRecord.photosFiles) currentRecord.photosFiles=[];
+  currentRecord.photosNames=currentRecord.photosFiles.map((f,idx)=>{
+    const ext=(f?.name?.split('.').pop())?'jpg':f.name.split('.').pop(); return `photo_${currentRecord.violationID}_${idx+1}.${ext}`;
+  });
+  records.push(currentRecord); updateViolationCount();
+  document.getElementById('note').value='';
+  if(currentRecord.hasMore){ show('pagePhoto'); } else{ currentViolationID++; show('pagePhoto'); }
+  currentRecord=null;
+}
+
+// --- Pause / Export ---
+function pauseResume(){
+  paused=!paused;
+  document.getElementById('pauseBtn').textContent = paused?'Resume Recording':'Pause Recording';
+  alert(paused?'Recording paused':'Recording resumed');
+}
+
+async function exportZip(){
+  if(records.length===0){ alert('No records to export'); return; }
+  const zip=new JSZip(); const photosFolder=zip.folder('photos');
+  let csv='ViolationID,Time,Observer,Location,LocationType,Weather,RoadType,Primary,Secondary,Tertiary,Notes,PhotoFiles\n';
+  for(const r of records){
+    let photoFileNames=[];
+    if(r.photosFiles&&r.photosFiles.length>0){
+      for(let i=0;i<r.photosFiles.length;i++){
+        const file=r.photosFiles[i];
+        const ext=(file?.name?.split('.').pop())?'jpg':file.name.split('.').pop();
+        const filename=`photo_${r.violationID}_${i+1}.${ext}`;
+        photoFileNames.push(filename);
+        const arrayBuffer=await file.arrayBuffer();
+        photosFolder.file(filename,arrayBuffer);
+      }
+    }
+    const esc=v=>`"${String(v||'').replace(/"/g,'""')}"`;
+    csv+=[esc(r.violationID),esc(r.time),esc(r.observer),esc(r.location),esc(r.locationType),esc(r.weather),esc(r.roadType),
+          esc(r.primary),esc(r.secondary),esc(r.tertiary),esc(r.note),esc(photoFileNames.join(';'))].join(',')+'\n';
+  }
+  zip.file('records.csv',csv);
+  const content=await zip.generateAsync({type:'blob'});
+  const url=URL.createObjectURL(content);
+  const a=document.createElement('a'); a.href=url; a.download='records_export.zip'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  alert('ZIP generated and download started');
+  records=[]; currentViolationID=1; updateViolationCount(); show('page1');
+}
+
+function updateViolationCount(){
+  const unique=[...new Set(records.map(r=>r.violationID))];
+  document.getElementById('violationCount').innerText=`Recorded violations: ${unique.length}`;
+}
+
+// --- Menu toggle ---
+document.getElementById('menuToggleBtn').addEventListener('click', ()=>{
+  document.getElementById('menu').classList.toggle('hidden');
+});
+
+document.addEventListener('DOMContentLoaded', ()=>{ show('loginPage'); });
+
+window.takePhotoThenMenu=takePhotoThenMenu;
+window.skipPhotoThenMenu=skipPhotoThenMenu;
+window.startRecording=startRecording;
+window.login=login;
+window.pauseResume=pauseResume;
+window.multiChoice=multiChoice;
+window.saveRecord=saveRecord;
+window.exportZip=exportZip;
+window.populatePrimaryButtons=populatePrimaryButtons;
+
+</script>
+</body>
+</html>
